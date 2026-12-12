@@ -33,6 +33,6 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/yisibl/resvg-js.git"
+    "url": "git+ssh://git@github.com/d2x/resvg-js.git"
   }
 }

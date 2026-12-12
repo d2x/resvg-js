@@ -4,7 +4,7 @@
   "description": "A high-performance SVG renderer and toolkit, powered by Rust based resvg and napi-rs",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/yisibl/resvg-js.git"
+    "url": "git+ssh://git@github.com/d2x/resvg-js.git"
   },
   "license": "MPL-2.0",
   "main": "index.js",
