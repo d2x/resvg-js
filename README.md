@@ -15,7 +15,7 @@ Please use all lowercase `resvg-js` when referencing project names.
 - The forked Rust crates point at our forks and are pinned to full commit SHAs. See [Pinned forks](#pinned-forks).
 - Unused crates are removed from the wasm build: `futures` is gone and `env_logger` is native-only.
 - `build.rs` no longer runs `napi_build::setup()` for wasm builds.
-- We do **not** publish npm packages. The GitHub workflows in `.github/` are inherited from upstream and are not part of our build.
+- We do **not** publish npm packages. Upstream's GitHub Actions workflows (native builds, `wasm-pack` build, npm publish, lint) have been removed.
 
 The JS glue in `wasm/index.js`, `wasm/index.mjs`, `wasm/index.min.js` and `wasm/index.d.ts` is unchanged from upstream 2.7.0-alpha.2. Our binary exposes exactly the same wasm import and export names, so the glue works with it as is.
 
@@ -105,7 +105,7 @@ The build is reproducible: a clean rebuild gives an identical file. The current 
 
 Update this hash whenever you commit a rebuilt binary. To verify a checkout, run the script and confirm that `git status` shows no change to `wasm/index_bg.wasm`.
 
-The `build:wasm` npm script from upstream still exists in `package.json`. Don't use it: it uses `wasm-pack` (unpinned in upstream CI), a prebuilt `wasm-bindgen` and `wasm-opt`, and needs `yarn install`.
+The `build:wasm` npm script from upstream still exists in `package.json`. Don't use it: it uses `wasm-pack`, a prebuilt `wasm-bindgen` and `wasm-opt`, and needs `yarn install`.
 
 ## Pinned forks
 
