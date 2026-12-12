@@ -9,7 +9,6 @@ version = "1.0.0"
 crate-type = ["cdylib"]
 
 [dependencies]
-env_logger = "0.11.0"
 log = "0.4"
 
 serde = { version = "1", features = ["derive"] }
@@ -20,7 +19,6 @@ png = "=0.17.5"
 pathfinder_geometry = "0.5.1"
 pathfinder_content = { version = "0.5.0", default-features = false }
 pathfinder_simd = { version = "=0.5.5", features = ["pf-no-simd"] }
-futures = "0.3.21"
 woff2 = "0.3.0"
 
 [target.'cfg(not(any(target_os = "linux", target_family = "wasm")))'.dependencies]
@@ -39,6 +37,7 @@ resvg = { version = "0.34.0", default-features = false, features = [
 ] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+env_logger = "0.11.0"
 napi = { version = "3", features = ["serde-json", "async"] }
 napi-derive = "3"
 resvg = { version = "0.34.0", default-features = false, features = [
@@ -64,5 +63,7 @@ panic = "unwind"
 codegen-units = 1
 
 [patch.crates-io]
-resvg = { git = "https://github.com/zimond/resvg", rev = "3495d870" }
-woff2 = { git="https://github.com/yisibl/woff2-rs", branch="fix-total-compressed-size" }
+# Reviewed fork: upstream v0.34.1 + zimond/resvg 3495d870 + unwrap hardening (branch resvg-js-0.34)
+resvg = { git = "https://github.com/d2x/resvg", rev = "941cec04423814da7e31b54da963a13a3626bc82" }
+# Reviewed fork: yisibl/woff2-rs fix-total-compressed-size @ 531094f (branch resvg-js)
+woff2 = { git = "https://github.com/d2x/woff2-rs", rev = "531094f285d20aa3fffb92e2dc0af68b17b89579" }
