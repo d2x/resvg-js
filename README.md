@@ -105,7 +105,7 @@ The build is reproducible: a clean rebuild gives an identical file. The current 
 
 Update this hash whenever you commit a rebuilt binary. To verify a checkout, run the script and confirm that `git status` shows no change to `wasm/index_bg.wasm`.
 
-The `build:wasm` npm script from upstream still exists in `package.json`. Don't use it: it uses `wasm-pack`, a prebuilt `wasm-bindgen` and `wasm-opt`, and needs `yarn install`.
+`npm run build:wasm` runs the same script. Upstream's `wasm-pack`-based build scripts have been removed. Both `package.json` files are marked `"private": true`, so an accidental `npm publish` is refused.
 
 ## Pinned forks
 
