@@ -1,320 +1,167 @@
 # resvg-js
 
-<a href="https://github.com/yisibl/resvg-js/actions/workflows/CI.yaml?query=event%3Apush+branch%3Amain"><img alt="GitHub CI Status" src="https://github.com/thx/resvg-js/actions/workflows/CI.yaml/badge.svg?branch=main"></a>
-<a href="https://www.npmjs.com/package/@resvg/resvg-js"><img src="https://img.shields.io/npm/v/@resvg/resvg-js.svg?sanitize=true" alt="@resvg/resvg-js npm version"></a>
-<a href="https://npmcharts.com/compare/@resvg/resvg-js?minimal=true"><img src="https://img.shields.io/npm/dm/@resvg/resvg-js.svg?sanitize=true" alt="@resvg/resvg-js downloads"></a>
-[![Rust 1.65+](https://img.shields.io/badge/rust-1.65+-orange.svg)](https://www.rust-lang.org)
+[![Rust 1.88](https://img.shields.io/badge/rust-1.88.0-orange.svg)](./rust-toolchain.toml)
 
-> resvg-js is a high-performance SVG renderer and toolkit, powered by Rust based [resvg](https://github.com/RazrFalcon/resvg/), with Node.js backend using [napi-rs](https://github.com/napi-rs/napi-rs), also a pure WebAssembly backend.
+> resvg-js is a high-performance SVG renderer and toolkit, powered by Rust based [resvg](https://github.com/linebender/resvg), with a Node.js backend using [napi-rs](https://github.com/napi-rs/napi-rs) and a pure WebAssembly backend.
+
+This is **d2x's fork** of [thx/resvg-js](https://github.com/thx/resvg-js) (formerly `yisibl/resvg-js`; the maintainer moved it into the `thx` org). It exists so we can render SVG to PNG on **Cloudflare Workers** with a WebAssembly binary that we **build ourselves from reviewed, pinned sources**, instead of trusting the prebuilt `@resvg/resvg-wasm` from npm.
 
 Please use all lowercase `resvg-js` when referencing project names.
 
-## Playground
+## What is different from upstream
 
-https://resvg-js.vercel.app
+- `wasm/index_bg.wasm` is built by [`scripts/build-wasm-locked.sh`](scripts/build-wasm-locked.sh), not by upstream's CI or a maintainer's machine. The npm `@resvg/resvg-wasm` binary is **not** the one in this repo.
+- `Cargo.lock` is committed, and every build uses `--locked`.
+- The forked Rust crates point at our forks and are pinned to full commit SHAs. See [Pinned forks](#pinned-forks).
+- Unused crates are removed from the wasm build: `futures` is gone and `env_logger` is native-only.
+- `build.rs` no longer runs `napi_build::setup()` for wasm builds.
+- We do **not** publish npm packages. The GitHub workflows in `.github/` are inherited from upstream and are not part of our build.
+
+The JS glue in `wasm/index.js`, `wasm/index.mjs`, `wasm/index.min.js` and `wasm/index.d.ts` is unchanged from upstream 2.7.0-alpha.2. Our binary exposes exactly the same wasm import and export names, so the glue works with it as is.
 
 ## Features
 
-- Fast, safe and zero dependencies, with correct output.
-- Convert SVG to PNG, includes cropping, scaling and setting the background color.
-- Support system fonts and custom fonts in SVG text.
-- `v2`: Gets the width and height of the SVG and the generated PNG.
-- `v2`: Support for outputting simplified SVG strings, such as converting shapes(rect, circle, etc) to `<path>`.
-- `v2`: Support WebAssembly.
-- `v2`: Support to get SVG bounding box and crop according to bounding box.
-- `v2`: Support for loading images of external links in `<image>`.
-- No need for node-gyp and postinstall, the `.node` file has been compiled for you.
-- Cross-platform support, including [Apple M Chips](https://www.apple.com/newsroom/2020/11/apple-unleashes-m1/).
-- Support for running as native addons in Deno.
-
-## Installation
-
-### Node.js
-
-```shell
-npm i @resvg/resvg-js
-```
-
-### Browser(Wasm)
-
-```html
-<script src="https://unpkg.com/@resvg/resvg-wasm"></script>
-```
+- Fast and safe, with correct output.
+- Converts SVG to PNG, including cropping, scaling and setting the background color.
+- Supports custom fonts in SVG text, and system fonts on native.
+- Gets the width and height of the SVG and of the generated PNG.
+- Outputs simplified SVG strings, e.g. it converts shapes (rect, circle, etc.) to `<path>`.
+- Gets the SVG bounding box and crops to it.
+- Lets you load images from external links in `<image>`. The host fetches them, see [Security notes](#security-notes).
 
 ## Docs
 
-- Node.js see [index.d.ts](./index.d.ts)
-- Wasm see [wasm/index.d.ts](./wasm/index.d.ts)
+- Wasm API: [wasm/index.d.ts](./wasm/index.d.ts)
+- Node.js API: [index.d.ts](./index.d.ts)
 
-## Example
+## Cloudflare Workers
 
-### [Node.js Example](example/index.js)
+Copy `wasm/index.mjs`, `wasm/index.d.ts` and `wasm/index_bg.wasm` into your Worker, e.g. under `vendor/resvg/`. Wrangler imports `.wasm` files as a `WebAssembly.Module`. Pass that module to `initWasm`. **Never pass a URL or `fetch()`**: that is the only code path in the glue that does network I/O.
 
-This example will load Source Han Serif, and then render the SVG to PNG.
+```js
+import { initWasm, Resvg } from './vendor/resvg/index.mjs'
+import resvgWasm from './vendor/resvg/index_bg.wasm'
 
-```shell
-node example/index.js
+let ready // initWasm() may only be called once per isolate
 
-Loaded 1 font faces in 0ms.
-Font './example/SourceHanSerifCN-Light-subset.ttf':0 found in 0.006ms.
-✨ Done in 55.65491008758545 ms
+export default {
+  async fetch(request) {
+    ready ??= initWasm(resvgWasm)
+    await ready
+
+    const svg = await request.text()
+    if (svg.length > 1_000_000) return new Response('SVG too large', { status: 413 })
+
+    const resvg = new Resvg(svg, {
+      fitTo: { mode: 'width', value: 800 },
+      // Workers have no system fonts. <text> needs fonts passed in here.
+      // font: { fontBuffers: [new Uint8Array(trustedFontBytes)] },
+    })
+    const image = resvg.render()
+    const png = image.asPng()
+    image.free()
+    resvg.free()
+
+    return new Response(png, { headers: { 'content-type': 'image/png' } })
+  },
+}
 ```
 
-### [Deno Example](example/index-deno.js)
+### Security notes
 
-```shell
-deno run --unstable --allow-read --allow-write --allow-ffi example/index-deno.js
+The wasm can only call 18 standard `wasm-bindgen` helpers: memory, strings, typed arrays and iterators. It has no network, timer, eval or crypto imports. The remaining risks come from what you feed it:
 
-[2022-11-16T15:03:29Z DEBUG resvg_js::fonts] Loaded 1 font faces in 0.067ms.
-[2022-11-16T15:03:29Z DEBUG resvg_js::fonts] Font './example/SourceHanSerifCN-Light-subset.ttf':0 found in 0.001ms.
-Original SVG Size: 1324 x 687
-Output PNG Size  : 1200 x 623
-✨ Done in 66 ms
+- **Fonts:** only pass fonts you trust in `fontBuffers`. The WOFF2 decoder can panic or make very large allocations on malformed fonts.
+- **External images:** `imagesToResolve()` returns URLs taken from the SVG. If you fetch them for an untrusted SVG, the SVG decides what your Worker requests. Skip this, or allow-list the hosts.
+- **Input size:** cap the size of untrusted input. Compressed SVG (`.svgz`) is decompressed without a size limit.
+- **Panics:** a Rust panic traps the wasm instance, because wasm32 cannot unwind. Treat any thrown error as fatal for that instance.
+
+## Building the WebAssembly binary
+
+Prerequisites:
+
+- `rustup`. `rust-toolchain.toml` pins Rust **1.88.0**, and the script installs the `wasm32-unknown-unknown` target.
+- `curl`, `tar`, `sha256sum`
+- Linux `unshare` (util-linux) with unprivileged user namespaces. It is optional, but without it the build runs with network access.
+
+No Node.js, yarn, `wasm-pack` or binaryen is needed.
+
+```bash
+./scripts/build-wasm-locked.sh
 ```
 
-| SVG                                      | PNG                                          |
-| ---------------------------------------- | -------------------------------------------- |
-| <img width="500" src="example/text.svg"> | <img width="500" src="example/text-out.png"> |
+The script:
 
-## Usage
+1. Vendors every crate in `Cargo.lock` into `target/wasm-build/vendor`. This is the only step with network access, apart from step 2.
+2. Downloads the `wasm-bindgen-cli` 0.2.92 source from crates.io, checks its pinned sha256, and builds it with its own published `Cargo.lock`. No prebuilt binary is used.
+3. Compiles resvg-js for `wasm32-unknown-unknown`, offline and inside `unshare -rn` (no network), with local paths remapped.
+4. Runs `wasm-bindgen --target web`, also offline, and copies the result to `wasm/index_bg.wasm`.
 
-### Node.js
+The build is reproducible: a clean rebuild gives an identical file. The current committed binary is:
+
+```
+37a2d4e173d01318a1516cbd2eb307e8e2751970e340e661d489ed743f5385da  wasm/index_bg.wasm
+```
+
+Update this hash whenever you commit a rebuilt binary. To verify a checkout, run the script and confirm that `git status` shows no change to `wasm/index_bg.wasm`.
+
+The `build:wasm` npm script from upstream still exists in `package.json`. Don't use it: it uses `wasm-pack` (unpinned in upstream CI), a prebuilt `wasm-bindgen` and `wasm-opt`, and needs `yarn install`.
+
+## Pinned forks
+
+`Cargo.toml` replaces two crates with our forks through `[patch.crates-io]`:
+
+| Crate              | Fork                                                     | Branch          | Pinned commit | Contents |
+| ------------------ | -------------------------------------------------------- | --------------- | ------------- | -------- |
+| `resvg` + `usvg-*` | [d2x/resvg](https://github.com/d2x/resvg)       | `resvg-js-0.34` | `941cec04`    | Upstream `v0.34.1` + `zimond/resvg` `3495d870` (`Arc` resolvers, `ImageKind::RAW`/`SVG`, nested SVG loading, old `calculate_bbox`), plus our fix: a nested SVG that fails to parse no longer panics |
+| `woff2`            | [d2x/woff2-rs](https://github.com/d2x/woff2-rs) | `resvg-js`      | `531094f2`    | Upstream main + `yisibl/woff2-rs` `fix-total-compressed-size`: drops a `totalCompressedSize` check that rejects valid fonts, and fixes builds with `bytes` >= 1.10 |
+
+**Do not delete those branches.** They are the only refs that keep the pinned commits alive on GitHub. Without them the commits can be garbage-collected and the build breaks.
+
+resvg-js depends on resvg 0.34 APIs (`TreeParsing`, `NodeKind`, `ImageKind::RAW`, ...). Moving to a current upstream resvg means porting resvg-js, not just rebasing the patches.
+
+## Updating dependencies
+
+Every change to `Cargo.lock` is a supply-chain decision:
+
+1. Change versions narrowly, e.g. `cargo update -p <crate> --precise <version>`. Don't run a bare `cargo update`.
+2. Prefer releases that have been public for at least 30 days. New releases are when a compromised publish is most likely to land. Check for publisher or ownership changes on crates.io.
+3. Review the new sources, especially `build.rs` files and proc-macros, which run on the build machine. `cargo vendor` puts them in one place to read.
+4. Rebuild with the script, smoke-test, commit the new `Cargo.lock` and `wasm/index_bg.wasm`, and update the hash above.
+
+To change a forked crate, commit to its fork branch, push, and update the full SHA in `Cargo.toml`.
+
+## Node.js, Deno and Bun (native bindings)
+
+The native napi-rs bindings are still in this repo but are **not** what we use or review. Building them needs `yarn install` (an npm tree we have not reviewed) and `yarn build`. The `@resvg/resvg-js` npm packages are upstream's builds, not ours. The API matches the wasm one:
 
 ```js
 const { promises } = require('fs')
-const { join } = require('path')
 const { Resvg } = require('@resvg/resvg-js')
 
 async function main() {
-  const svg = await promises.readFile(join(__dirname, './text.svg'))
-  const opts = {
+  const svg = await promises.readFile('./example/text.svg')
+  const resvg = new Resvg(svg, {
     background: 'rgba(238, 235, 230, .9)',
-    fitTo: {
-      mode: 'width',
-      value: 1200,
-    },
+    fitTo: { mode: 'width', value: 1200 },
     font: {
       fontFiles: ['./example/SourceHanSerifCN-Light-subset.ttf'], // Load custom fonts.
-      loadSystemFonts: false, // It will be faster to disable loading system fonts.
-      // defaultFontFamily: 'Source Han Serif CN Light', // You can omit this.
+      loadSystemFonts: false, // Faster when system fonts are not needed.
     },
-  }
-  const resvg = new Resvg(svg, opts)
+  })
   const pngData = resvg.render()
-  const pngBuffer = pngData.asPng()
-
   console.info('Original SVG Size:', `${resvg.width} x ${resvg.height}`)
   console.info('Output PNG Size  :', `${pngData.width} x ${pngData.height}`)
-
-  await promises.writeFile(join(__dirname, './text-out.png'), pngBuffer)
+  await promises.writeFile('./example/text-out.png', pngData.asPng())
 }
 
 main()
 ```
 
-### Bun
-
-Starting with [Bun 0.8.1](https://github.com/oven-sh/bun/issues/172#issuecomment-1692930718), resvg-js can be run directly in Bun without any modification to the JS files, and is fully compatible with the syntax in Node.js.
-
-```shell
-bun example/index.js
-```
-
-### Deno
-
-Starting with [Deno 1.26.1](https://github.com/denoland/deno/releases/tag/v1.26.1), there is support for running Native Addons directly from Node.js.
-This allows for performance that is close to that found in Node.js.
-
-```shell
-deno run --unstable --allow-read --allow-write --allow-ffi example/index-deno.js
-```
-
-```js
-import * as path from 'https://deno.land/std@0.159.0/path/mod.ts'
-import { Resvg } from 'npm:@resvg/resvg-js'
-const __dirname = path.dirname(path.fromFileUrl(import.meta.url))
-
-const svg = await Deno.readFile(path.join(__dirname, './text.svg'))
-const opts = {
-  fitTo: {
-    mode: 'width',
-    value: 1200,
-  },
-}
-
-const t = performance.now()
-const resvg = new Resvg(svg, opts)
-const pngData = resvg.render()
-const pngBuffer = pngData.asPng()
-console.info('Original SVG Size:', `${resvg.width} x ${resvg.height}`)
-console.info('Output PNG Size  :', `${pngData.width} x ${pngData.height}`)
-console.info('✨ Done in', performance.now() - t, 'ms')
-
-await Deno.writeFile(path.join(__dirname, './text-out-deno.png'), pngBuffer)
-```
-
-### WebAssembly
-
-This package also ships a pure WebAssembly artifact built with `wasm-bindgen` to run in browsers.
-
-#### Browser
-
-```html
-<script src="https://unpkg.com/@resvg/resvg-wasm"></script>
-<script>
-  ;(async function () {
-    // The Wasm must be initialized first
-    await resvg.initWasm(fetch('https://unpkg.com/@resvg/resvg-wasm/index_bg.wasm'))
-
-    const font = await fetch('./fonts/Pacifico-Regular.woff2')
-    if (!font.ok) return
-
-    const fontData = await font.arrayBuffer()
-    const buffer = new Uint8Array(fontData)
-
-    const opts = {
-      fitTo: {
-        mode: 'width', // If you need to change the size
-        value: 800,
-      },
-      font: {
-        fontBuffers: [buffer], // New in 2.5.0, loading custom fonts
-      },
-    }
-
-    const svg = '<svg> ... </svg>' // Input SVG, String or Uint8Array
-    const resvgJS = new resvg.Resvg(svg, opts)
-    const pngData = resvgJS.render(svg, opts) // Output PNG data, Uint8Array
-    const pngBuffer = pngData.asPng()
-    const svgURL = URL.createObjectURL(new Blob([pngData], { type: 'image/png' }))
-    document.getElementById('output').src = svgURL
-  })()
-</script>
-```
-
-See [playground](wasm/index.html), it is also possible to [call Wasm in Node.js](example/wasm-node.js), but it is slower.
-
-## Sample Benchmark
-
-```shell
-npm i benny@3.x sharp@0.x @types/sharp svg2img@0.x
-npm run bench
-```
-
-```shell
-Running "resize width" suite...
-  resvg-js(Rust):
-    12 ops/s
-
-  sharp:
-    9 ops/s
-
-  skr-canvas(Rust):
-    7 ops/s
-
-  svg2img(canvg and node-canvas):
-    6 ops/s
-```
-
-## Support matrix
-
-|                  | Node.js 12 | Node.js 14 | Node.js 16 | Node.js 18 | Node.js 20 | Node.js 22 | npm                                                                                                                                                                     |
-| ---------------- | ---------- | ---------- | ---------- | ---------- | ---------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows x64      | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-win32-x64-msvc.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-win32-x64-msvc)           |
-| Windows x32      | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-win32-ia32-msvc.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-win32-ia32-msvc)         |
-| Windows arm64    | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-win32-arm64-msvc.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-win32-arm64-msvc)       |
-| macOS x64        | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-darwin-x64.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-darwin-x64)                   |
-| macOS arm64(M Chips)  | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-darwin-arm64.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-darwin-arm64)               |
-| Linux x64 gnu    | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-linux-x64-gnu.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-linux-x64-gnu)             |
-| Linux x64 musl   | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-linux-x64-musl.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-linux-x64-musl)           |
-| Linux arm gnu    | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-linux-arm-gnueabihf.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-linux-arm-gnueabihf) |
-| Linux arm64 gnu  | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-linux-arm64-gnu.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-linux-arm64-gnu)         |
-| Linux arm64 musl | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-linux-arm64-musl.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-linux-arm64-musl)       |
-| Android arm64    | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-android-arm64.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-android-arm64)             |
-| Android armv7    | ✓          | ✓          | ✓          | ✓          | ✓          | ✓          | [![npm version](https://img.shields.io/npm/v/@resvg/resvg-js-android-arm-eabi.svg?sanitize=true)](https://www.npmjs.com/package/@resvg/resvg-js-android-arm-eabi)       |
-
-## Test or Contributing
-
-- Install latest `Rust`
-- Install `Node.js@10+` which fully supported `Node-API`
-- Install `wasm-pack`
-
-  ```bash
-  curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
-  ```
-
-  Normally `wasm-pack` will install `wasm-bindgen` automatically, but if the installation [fails due to network reasons](https://github.com/rustwasm/wasm-pack-template/issues/44#issuecomment-521657516), please try to install it manually.
-
-  ```bash
-  cargo install wasm-bindgen-cli
-  ```
-
-  On computers with Apple M chips, the following error message may appear:
-
-  > Error: failed to download from https://github.com/WebAssembly/binaryen/releases/download/version_90/binaryen-version_90-x86_64-apple-darwin.tar.gz
-
-  Please install binaryen manually:
-
-  ```bash
-  brew install binaryen
-  ```
-
-### Build Node.js bindings
-
-```bash
-npm i
-npm run build
-npm test
-```
-
-### Build WebAssembly bindings
-
-```bash
-npm i
-npm run build:wasm
-npm run test:wasm
-```
-
-### Upgrade Yarn
-
-This project uses Yarn v4. To upgrade to a newer version, run:
-
-```bash
-yarn set version stable
-```
-
-This will automatically download the latest stable Yarn from `repo.yarnpkg.com` and update the `yarnPath` in `.yarnrc.yml`.
-
-> **Note**: If the yarn executable fails to start due to a missing binary, temporarily modify `yarnPath` in `.yarnrc.yml` to your current version to bootstrap, then run the upgrade command.
-
-## Roadmap
-
-I will consider implementing the following features, if you happen to be interested,
-please feel free to discuss with me or submit a PR.
-
-- [x] Support async API
-- [x] Upgrade to napi-rs v2
-- [x] Support WebAssembly
-- [x] Output usvg-simplified SVG string
-- [x] Support for getting SVG Bounding box
-- [ ] Support for generating more lossless bitmap formats, e.g. avif, webp, JPEG XL
-
-## Release package
-
-We use GitHub actions to automatically publish npm packages.
-
-```bash
-# 1.0.0 => 1.0.1
-npm version patch
-
-# or 1.0.0 => 1.1.0
-npm version minor
-```
+See [example/](example/) for Deno, Bun, bounding boxes, external images and sprites. [example/wasm-node.js](example/wasm-node.js) shows the wasm build running in Node.js.
 
 ## License
 
-Please use all lowercase `resvg-js` when referencing project names.
-
 [MPLv2.0](https://www.mozilla.org/en-US/MPL/)
 
-Copyright (c) 2021-present, yisibl(一丝)
+Copyright (c) 2021-present, yisibl(一丝). Fork modifications by d2x.
